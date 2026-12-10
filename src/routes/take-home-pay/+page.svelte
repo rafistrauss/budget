@@ -7,6 +7,8 @@
 
 	import { formatAsCurrency, safelyGetLocalStorage, safelySetLocalStorage } from '$lib';
 	import { darkMode } from '$lib/darkModeStore.js';
+	import { benefitPaychecks, payrollDefaults, PAYCHECKS_PER_YEAR } from '$lib/payroll.js';
+	import PayrollInputs from '$lib/PayrollInputs.svelte';
 	import TaxesByState from '$lib/TaxesByState.svelte';
 	import SalaryChange from '$lib/SalaryChange.svelte';
 	import { annualSalaryForYear } from '$lib/salary.js';
@@ -72,6 +74,10 @@
 	let scenario401kContributionPercentage2 = 0;
 
 	// Outputs read back from the tax breakdown components for comparison.
+	/** @type {number[]} */
+	let regularAnnualByPerson = [];
+	let payroll1 = { ...payrollDefaults };
+	let payroll2 = { ...payrollDefaults };
 	let currentAnnualTakeHome = 0;
 	let currentMonthlyTakeHome = 0;
 	let currentBiweeklyTakeHome = 0;
@@ -159,34 +165,37 @@
 
 	$: {
 		yearlyBonus1 = (annualEarnedSalary1 || 0) * ((bonusPercentage1 || 0) / 100);
-		yearly401kContribution1 = (annualEarnedSalary1 || 0) * ((_401kContributionPercentage1 || 0) / 100);
+		yearly401kContribution1 = (annualEarnedSalary1 || 0) * (((_401kContributionPercentage1 || 0) + (payroll1.rothPercent || 0)) / 100);
 		yearlyBonus2 = (annualEarnedSalary2 || 0) * ((bonusPercentage2 || 0) / 100);
-		yearly401kContribution2 = (annualEarnedSalary2 || 0) * ((_401kContributionPercentage2 || 0) / 100);
+		yearly401kContribution2 = (annualEarnedSalary2 || 0) * (((_401kContributionPercentage2 || 0) + (payroll2.rothPercent || 0)) / 100);
 	}
 
 	/**
 	 * @param {string} period
+	 * @param {number} checks
 	 */
-	function periodMultiplier(period) {
+	function periodMultiplier(period, checks) {
 		if (period === 'monthly') return 12;
-		if (period === 'biweekly') return 26;
+		if (period === 'biweekly') return benefitPaychecks(checks);
 		return 1;
 	}
 
 	/**
 	 * @param {number} annualValue
 	 * @param {string} period
+	 * @param {number} checks
 	 */
-	function displayFromAnnual(annualValue, period) {
-		return Number(((Number(annualValue) || 0) / periodMultiplier(period)).toFixed(2));
+	function displayFromAnnual(annualValue, period, checks = PAYCHECKS_PER_YEAR) {
+		return Number(((Number(annualValue) || 0) / periodMultiplier(period, checks)).toFixed(2));
 	}
 
 	/**
 	 * @param {number | string} displayValue
 	 * @param {string} period
+	 * @param {number} checks
 	 */
-	function annualFromDisplay(displayValue, period) {
-		return (Number(displayValue) || 0) * periodMultiplier(period);
+	function annualFromDisplay(displayValue, period, checks = PAYCHECKS_PER_YEAR) {
+		return (Number(displayValue) || 0) * periodMultiplier(period, checks);
 	}
 
 	/**
@@ -206,6 +215,8 @@
 	 * @param {Record<string, any>} data
 	 */
 	function loadCalculatorData(data) {
+		payroll1 = { ...payrollDefaults, ...data.payroll_1 };
+		payroll2 = { ...payrollDefaults, ...data.payroll_2 };
 		yearlySalary1 = Number(data['yearly_salary_1'] ?? yearlySalary1) || 0;
 		salaryChangeMonth1 = Number(data['salary_change_month_1'] ?? 0);
 		salaryAfterChange1 = Number(data['salary_after_change_1'] ?? yearlySalary1) || 0;
@@ -345,71 +356,41 @@
 	// Function to save data
 	async function saveData() {
 		try {
+			const userData = {
+				yearly_salary_1: yearlySalary1,
+				salary_change_month_1: salaryChangeMonth1,
+				salary_after_change_1: salaryAfterChange1,
+				expected_bonus_1: bonusPercentage1,
+				'401k_contribution_1': _401kContributionPercentage1,
+				deduction_input_period_1: deductionInputPeriod1,
+				healthcare_fsa_contribution_1: health_care_fsa_contribution_1,
+				dependent_care_fsa_contribution_1: dependent_care_fsa_contribution_1,
+				annual_medical_deduction_1: annual_medical_deduction_1,
+				annual_dental_deduction_1: annual_dental_deduction_1,
+				annual_vision_deduction_1: annual_vision_deduction_1,
+				yearly_salary_2: yearlySalary2,
+				salary_change_month_2: salaryChangeMonth2,
+				salary_after_change_2: salaryAfterChange2,
+				expected_bonus_2: bonusPercentage2,
+				'401k_contribution_2': _401kContributionPercentage2,
+				deduction_input_period_2: deductionInputPeriod2,
+				healthcare_fsa_contribution_2: health_care_fsa_contribution_2,
+				dependent_care_fsa_contribution_2: dependent_care_fsa_contribution_2,
+				annual_medical_deduction_2: annual_medical_deduction_2,
+				annual_dental_deduction_2: annual_dental_deduction_2,
+				annual_vision_deduction_2: annual_vision_deduction_2,
+				current_state: currentState,
+				work_state: workState,
+				current_year: currentYear,
+				payroll_1: { ...payrollDefaults, ...JSON.parse(JSON.stringify(payroll1)) },
+				payroll_2: { ...payrollDefaults, ...JSON.parse(JSON.stringify(payroll2)) },
+				regular_annual_by_person: regularAnnualByPerson,
+				take_home_scenarios: savedScenarios
+			};
 			if (currentUser) {
-				// Save to Firebase for signed-in users
-				await setDoc(
-					doc(db, 'users', currentUser.uid),
-					{
-						yearly_salary_1: yearlySalary1,
-						salary_change_month_1: salaryChangeMonth1,
-						salary_after_change_1: salaryAfterChange1,
-						expected_bonus_1: bonusPercentage1,
-						'401k_contribution_1': _401kContributionPercentage1,
-						deduction_input_period_1: deductionInputPeriod1,
-						healthcare_fsa_contribution_1: health_care_fsa_contribution_1,
-						dependent_care_fsa_contribution_1: dependent_care_fsa_contribution_1,
-						annual_medical_deduction_1: annual_medical_deduction_1,
-						annual_dental_deduction_1: annual_dental_deduction_1,
-						annual_vision_deduction_1: annual_vision_deduction_1,
-						yearly_salary_2: yearlySalary2,
-						salary_change_month_2: salaryChangeMonth2,
-						salary_after_change_2: salaryAfterChange2,
-						expected_bonus_2: bonusPercentage2,
-						'401k_contribution_2': _401kContributionPercentage2,
-						deduction_input_period_2: deductionInputPeriod2,
-						healthcare_fsa_contribution_2: health_care_fsa_contribution_2,
-						dependent_care_fsa_contribution_2: dependent_care_fsa_contribution_2,
-						annual_medical_deduction_2: annual_medical_deduction_2,
-						annual_dental_deduction_2: annual_dental_deduction_2,
-						annual_vision_deduction_2: annual_vision_deduction_2,
-						current_state: currentState,
-						work_state: workState,
-						current_year: currentYear,
-						take_home_scenarios: savedScenarios
-					},
-					{ merge: true }
-				);
+				await setDoc(doc(db, 'users', currentUser.uid), userData, { merge: true });
 				saveStatus = 'Data saved successfully!';
 			} else {
-				// Save to local storage for unsigned users
-				const userData = {
-					yearly_salary_1: yearlySalary1,
-					salary_change_month_1: salaryChangeMonth1,
-					salary_after_change_1: salaryAfterChange1,
-					expected_bonus_1: bonusPercentage1,
-					'401k_contribution_1': _401kContributionPercentage1,
-					deduction_input_period_1: deductionInputPeriod1,
-					healthcare_fsa_contribution_1: health_care_fsa_contribution_1,
-					dependent_care_fsa_contribution_1: dependent_care_fsa_contribution_1,
-					annual_medical_deduction_1: annual_medical_deduction_1,
-					annual_dental_deduction_1: annual_dental_deduction_1,
-					annual_vision_deduction_1: annual_vision_deduction_1,
-					yearly_salary_2: yearlySalary2,
-					salary_change_month_2: salaryChangeMonth2,
-					salary_after_change_2: salaryAfterChange2,
-					expected_bonus_2: bonusPercentage2,
-					'401k_contribution_2': _401kContributionPercentage2,
-					deduction_input_period_2: deductionInputPeriod2,
-					healthcare_fsa_contribution_2: health_care_fsa_contribution_2,
-					dependent_care_fsa_contribution_2: dependent_care_fsa_contribution_2,
-					annual_medical_deduction_2: annual_medical_deduction_2,
-					annual_dental_deduction_2: annual_dental_deduction_2,
-					annual_vision_deduction_2: annual_vision_deduction_2,
-					current_state: currentState,
-					work_state: workState,
-					current_year: currentYear,
-					take_home_scenarios: savedScenarios
-				};
 				safelySetLocalStorage('calculatorData', JSON.stringify(userData));
 				saveStatus = 'Data saved locally!';
 			}
@@ -559,9 +540,10 @@
 						</div>
 						<div class="field-group">
 							<div class="field">
-								<span class="field-label">401k Contribution (%)</span>
+								<span class="field-label">Traditional 401(k) (%)</span>
 								<input type="number" bind:value={_401kContributionPercentage1} />
 							</div>
+							<PayrollInputs bind:options={payroll1} />
 							<div class="field">
 								<span class="field-label">Deduction Entry Period</span>
 								<div class="radio-group">
@@ -602,11 +584,11 @@
 								<input
 									type="number"
 									step="0.01"
-									value={displayFromAnnual(health_care_fsa_contribution_1, deductionInputPeriod1)}
+									value={displayFromAnnual(health_care_fsa_contribution_1, deductionInputPeriod1, payroll1.benefitChecks)}
 									on:change={(event) =>
 										(health_care_fsa_contribution_1 = annualFromDisplay(
 											/** @type {HTMLInputElement} */ (event.currentTarget).value,
-											deductionInputPeriod1
+											deductionInputPeriod1, payroll1.benefitChecks
 										))}
 								/>
 							</div>
@@ -617,12 +599,12 @@
 									step="0.01"
 									value={displayFromAnnual(
 										dependent_care_fsa_contribution_1,
-										deductionInputPeriod1
+										deductionInputPeriod1, payroll1.benefitChecks
 									)}
 									on:change={(event) =>
 										(dependent_care_fsa_contribution_1 = annualFromDisplay(
 											/** @type {HTMLInputElement} */ (event.currentTarget).value,
-											deductionInputPeriod1
+											deductionInputPeriod1, payroll1.benefitChecks
 										))}
 								/>
 							</div>
@@ -633,11 +615,11 @@
 								<input
 									type="number"
 									step="0.01"
-									value={displayFromAnnual(annual_medical_deduction_1, deductionInputPeriod1)}
+									value={displayFromAnnual(annual_medical_deduction_1, deductionInputPeriod1, payroll1.benefitChecks)}
 									on:change={(event) =>
 										(annual_medical_deduction_1 = annualFromDisplay(
 											/** @type {HTMLInputElement} */ (event.currentTarget).value,
-											deductionInputPeriod1
+											deductionInputPeriod1, payroll1.benefitChecks
 										))}
 								/>
 							</div>
@@ -646,11 +628,11 @@
 								<input
 									type="number"
 									step="0.01"
-									value={displayFromAnnual(annual_dental_deduction_1, deductionInputPeriod1)}
+									value={displayFromAnnual(annual_dental_deduction_1, deductionInputPeriod1, payroll1.benefitChecks)}
 									on:change={(event) =>
 										(annual_dental_deduction_1 = annualFromDisplay(
 											/** @type {HTMLInputElement} */ (event.currentTarget).value,
-											deductionInputPeriod1
+											deductionInputPeriod1, payroll1.benefitChecks
 										))}
 								/>
 							</div>
@@ -659,11 +641,11 @@
 								<input
 									type="number"
 									step="0.01"
-									value={displayFromAnnual(annual_vision_deduction_1, deductionInputPeriod1)}
+									value={displayFromAnnual(annual_vision_deduction_1, deductionInputPeriod1, payroll1.benefitChecks)}
 									on:change={(event) =>
 										(annual_vision_deduction_1 = annualFromDisplay(
 											/** @type {HTMLInputElement} */ (event.currentTarget).value,
-											deductionInputPeriod1
+											deductionInputPeriod1, payroll1.benefitChecks
 										))}
 								/>
 							</div>
@@ -690,9 +672,10 @@
 						</div>
 						<div class="field-group">
 							<div class="field">
-								<span class="field-label">401k Contribution (%)</span>
+								<span class="field-label">Traditional 401(k) (%)</span>
 								<input type="number" bind:value={_401kContributionPercentage2} />
 							</div>
+							<PayrollInputs bind:options={payroll2} />
 							<div class="field">
 								<span class="field-label">Deduction Entry Period</span>
 								<div class="radio-group">
@@ -733,11 +716,11 @@
 								<input
 									type="number"
 									step="0.01"
-									value={displayFromAnnual(health_care_fsa_contribution_2, deductionInputPeriod2)}
+									value={displayFromAnnual(health_care_fsa_contribution_2, deductionInputPeriod2, payroll2.benefitChecks)}
 									on:change={(event) =>
 										(health_care_fsa_contribution_2 = annualFromDisplay(
 											/** @type {HTMLInputElement} */ (event.currentTarget).value,
-											deductionInputPeriod2
+											deductionInputPeriod2, payroll2.benefitChecks
 										))}
 								/>
 							</div>
@@ -748,12 +731,12 @@
 									step="0.01"
 									value={displayFromAnnual(
 										dependent_care_fsa_contribution_2,
-										deductionInputPeriod2
+										deductionInputPeriod2, payroll2.benefitChecks
 									)}
 									on:change={(event) =>
 										(dependent_care_fsa_contribution_2 = annualFromDisplay(
 											/** @type {HTMLInputElement} */ (event.currentTarget).value,
-											deductionInputPeriod2
+											deductionInputPeriod2, payroll2.benefitChecks
 										))}
 								/>
 							</div>
@@ -764,11 +747,11 @@
 								<input
 									type="number"
 									step="0.01"
-									value={displayFromAnnual(annual_medical_deduction_2, deductionInputPeriod2)}
+									value={displayFromAnnual(annual_medical_deduction_2, deductionInputPeriod2, payroll2.benefitChecks)}
 									on:change={(event) =>
 										(annual_medical_deduction_2 = annualFromDisplay(
 											/** @type {HTMLInputElement} */ (event.currentTarget).value,
-											deductionInputPeriod2
+											deductionInputPeriod2, payroll2.benefitChecks
 										))}
 								/>
 							</div>
@@ -777,11 +760,11 @@
 								<input
 									type="number"
 									step="0.01"
-									value={displayFromAnnual(annual_dental_deduction_2, deductionInputPeriod2)}
+									value={displayFromAnnual(annual_dental_deduction_2, deductionInputPeriod2, payroll2.benefitChecks)}
 									on:change={(event) =>
 										(annual_dental_deduction_2 = annualFromDisplay(
 											/** @type {HTMLInputElement} */ (event.currentTarget).value,
-											deductionInputPeriod2
+											deductionInputPeriod2, payroll2.benefitChecks
 										))}
 								/>
 							</div>
@@ -790,11 +773,11 @@
 								<input
 									type="number"
 									step="0.01"
-									value={displayFromAnnual(annual_vision_deduction_2, deductionInputPeriod2)}
+									value={displayFromAnnual(annual_vision_deduction_2, deductionInputPeriod2, payroll2.benefitChecks)}
 									on:change={(event) =>
 										(annual_vision_deduction_2 = annualFromDisplay(
 											/** @type {HTMLInputElement} */ (event.currentTarget).value,
-											deductionInputPeriod2
+											deductionInputPeriod2, payroll2.benefitChecks
 										))}
 								/>
 							</div>
@@ -828,6 +811,10 @@
 				{workState}
 				currentYear={typedCurrentYear}
 				bind:totalAnnualTakeHome={currentAnnualTakeHome}
+				bind:annualTakeHomes={regularAnnualByPerson}
+				payrollOptions={[payroll1, payroll2]}
+				yearlyBonuses={[yearlyBonus1, yearlyBonus2]}
+				showPaycheckPreview
 				bind:totalMonthlyTakeHome={currentMonthlyTakeHome}
 				bind:totalBiweeklyTakeHome={currentBiweeklyTakeHome}
 				health_care_fsa_contributions={[
@@ -880,7 +867,7 @@
 								<input type="number" bind:value={scenarioSalary1} />
 							</div>
 							<div class="field">
-								<span class="field-label">401k Contribution (%)</span>
+								<span class="field-label">Traditional 401(k) (%)</span>
 								<input type="number" bind:value={scenario401kContributionPercentage1} />
 							</div>
 						</div>
@@ -895,7 +882,7 @@
 								<input type="number" bind:value={scenarioSalary2} />
 							</div>
 							<div class="field">
-								<span class="field-label">401k Contribution (%)</span>
+								<span class="field-label">Traditional 401(k) (%)</span>
 								<input type="number" bind:value={scenario401kContributionPercentage2} />
 							</div>
 						</div>
@@ -926,8 +913,8 @@
 									<div class="scenario-list-info">
 										<span class="scenario-list-name">{scenario.name}</span>
 										<span class="scenario-list-meta">
-											P1 {formatAsCurrency(scenario.salary1)} · {scenario.k401_1}% 401k
-											{#if scenario.salary2}· P2 {formatAsCurrency(scenario.salary2)} · {scenario.k401_2}% 401k{/if}
+											P1 {formatAsCurrency(scenario.salary1)} · {scenario.k401_1}% traditional 401(k)
+											{#if scenario.salary2}· P2 {formatAsCurrency(scenario.salary2)} · {scenario.k401_2}% traditional 401(k){/if}
 										</span>
 									</div>
 									<div class="scenario-list-actions">
@@ -1002,6 +989,11 @@
 						{workState}
 						currentYear={typedCurrentYear}
 						bind:totalAnnualTakeHome={scenarioAnnualTakeHome}
+						payrollOptions={[payroll1, payroll2]}
+						yearlyBonuses={[
+							(scenarioSalary1 || 0) * (bonusPercentage1 || 0) / 100,
+							(scenarioSalary2 || 0) * (bonusPercentage2 || 0) / 100
+						]}
 						bind:totalMonthlyTakeHome={scenarioMonthlyTakeHome}
 						bind:totalBiweeklyTakeHome={scenarioBiweeklyTakeHome}
 						health_care_fsa_contributions={[

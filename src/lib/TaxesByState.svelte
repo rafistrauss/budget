@@ -2,12 +2,11 @@
 	import {
 		calculateTax,
 		formatAsCurrency,
-		medicareTaxRates,
-		socialSecurityTaxRates,
 		standardDeductions,
 		taxRatesFilingJointly,
 		taxRatesFilingJointly_City
 	} from '$lib';
+	import { benefitPaychecks, payrollDefaults, payrollTaxes, payrollWages, PAYCHECKS_PER_YEAR } from './payroll.js';
 	import TaxesDisplay from './TaxesDisplay.svelte';
 
 	export let /** @type {'2023'|'2024'|'2025'|'2026'|'2027'} */
@@ -37,9 +36,21 @@
 	export let totalMonthlyTakeHome = 0;
 	export let totalBiweeklyTakeHome = 0;
 
-	let yearlyBonuses = [];
+	/** @type {import('./payroll.js').PayrollOptions[]} */
+	export let payrollOptions = [];
 	/** @type {number[]} */
-	let yearly401kContributions = [];
+	export let yearlyBonuses = [];
+	/** @type {number[]} */
+	export let annualTakeHomes = [];
+	export let showPaycheckPreview = false;
+
+	let priorFicaWages = 0;
+	let skipBenefits = false;
+	let previewPerson = 0;
+	let paycheckPreview = 0;
+	let previewTaxes = { socialSecurity: 0, medicare: 0 };
+	/** @type {(number | null)[]} */
+	let netBonuses = [];
 	/** @type {number[]} */
 	let federalTaxAmounts = [];
 	/** @type {number[]} */
@@ -50,22 +61,6 @@
 	let socialSecurityTaxAmounts = [];
 	/** @type {number[]} */
 	let medicareTaxAmounts = [];
-	/** @type {number[]} */
-	let yearlyHealthcareFSAContributions = [];
-	/** @type {number[]} */
-	let yearlyDependentCareFSAContributions = [];
-	/** @type {number[]} */
-	let stateStandardTaxDeductions = [];
-	/** @type {number[]} */
-	let federalStandardTaxDeductions = [];
-	/** @type {number[]} */
-	let cityStandardTaxDeductions = [];
-	/** @type {number[]} */
-	let monthlyTakeHomes = [];
-	/** @type {number[]} */
-	let biweeklyTakeHomes = [];
-	/** @type {number[]} */
-	let annualTakeHomes = [];
 	/** @type {number[]} */
 	let taxableIncomes = [];
 	let effectiveCityTaxLocation = '';
@@ -80,85 +75,70 @@
 		effectiveCityTaxLocation = currentState === 'New York' ? 'New York' : '';
 		taxRate = taxRatesFilingJointly[currentYear][effectiveStateTaxLocation];
 
-		yearly401kContributions = yearlySalaries.map(
-			(salary, index) => (salary || 0) * ((contributionPercentages[index] || 0) / 100)
-		);
-		yearlyHealthcareFSAContributions = yearlySalaries.map(
-			(_, index) => health_care_fsa_contributions[index] || 0
-		);
-		yearlyDependentCareFSAContributions = yearlySalaries.map(
-			(_, index) => dependent_care_fsa_contributions[index] || 0
-		);
+		const standard = standardDeductions[currentYear]?.[filingStatus];
+		const stateDeduction = effectiveStateTaxLocation === 'New York'
+			? standard?.['New York']?.state
+			: effectiveStateTaxLocation === 'New Jersey' ? standard?.['New Jersey']?.state : 0;
+		const results = yearlySalaries.map((salary, index) => {
+			const options = payrollOptions[index] ?? payrollDefaults;
+			const bonus = yearlyBonuses[index] || 0;
+			const benefits = salary > 0 ? (health_care_fsa_contributions[index] || 0) +
+				(dependent_care_fsa_contributions[index] || 0) +
+				12 * ((monthlyMedicalContributions[index] || 0) +
+					(monthlyDentalContributions[index] || 0) + (monthlyVisionContributions[index] || 0)) : 0;
+			const traditional = contributionPercentages[index] || 0;
+			const benefitChecks = benefitPaychecks(options.benefitChecks);
+			const skippedChecks = PAYCHECKS_PER_YEAR - benefitChecks;
+			const wages = payrollWages(salary, traditional, benefits, bonus, {
+				...options,
+				imputedIncome: (options.imputedIncome || 0) * benefitChecks / PAYCHECKS_PER_YEAR,
+				otherAfterTax: ((options.otherAfterTax || 0) * benefitChecks +
+					(options.skippedAfterTax ?? options.otherAfterTax ?? 0) * skippedChecks) / PAYCHECKS_PER_YEAR
+			});
+			const federal = salary > 0 && options.federalWithholding != null
+				? options.federalWithholding * benefitChecks +
+					(options.skippedFederal ?? options.federalWithholding) * skippedChecks
+				: calculateTax(wages.taxable, taxRatesFilingJointly[currentYear].Federal, standard?.federal);
+			const state = salary > 0 && options.stateWithholding != null
+				? options.stateWithholding * benefitChecks +
+					(options.skippedState ?? options.stateWithholding) * skippedChecks
+				: calculateTax(wages.taxable, taxRate, stateDeduction);
+			const city = effectiveCityTaxLocation
+				? calculateTax(wages.taxable, taxRatesFilingJointly_City[currentYear]['New York'], standard?.['New York']?.city)
+				: 0;
+			// Allocate annual payroll taxes to the bonus first. The regular-pay estimate excludes the bonus cash.
+			const taxes = payrollTaxes(wages.fica, bonus, currentYear);
+			const annual = wages.cashBeforeTaxes - federal - state - city - taxes.socialSecurity - taxes.medicare;
 
-		let yearlyMedicalContributions = monthlyMedicalContributions.map(
-			(contribution) => (contribution || 0) * 12
-		);
-		let yearlyDentalContributions = monthlyDentalContributions.map(
-			(contribution) => (contribution || 0) * 12
-		);
-		let yearlyVisionContributions = monthlyVisionContributions.map(
-			(contribution) => (contribution || 0) * 12
-		);
-		taxableIncomes = yearlySalaries.map((salary, index) => {
-			return (
-				salary -
-				yearly401kContributions[index] -
-				yearlyHealthcareFSAContributions[index] -
-				yearlyDependentCareFSAContributions[index] -
-				yearlyMedicalContributions[index] -
-				yearlyDentalContributions[index] -
-				yearlyVisionContributions[index]
-			);
+			const checkBenefits = skipBenefits ? 0 : benefits / benefitChecks;
+			const check = payrollWages(salary / PAYCHECKS_PER_YEAR, traditional, checkBenefits, 0, {
+				...options,
+				imputedIncome: skipBenefits ? 0 : options.imputedIncome,
+				otherAfterTax: skipBenefits ? (options.skippedAfterTax ?? options.otherAfterTax) : options.otherAfterTax
+			}, 1);
+			const checkTaxes = payrollTaxes(check.fica, Math.max(0, priorFicaWages || 0), currentYear);
+			const checkFederal = (skipBenefits ? options.skippedFederal : null) ??
+				options.federalWithholding ?? federal / PAYCHECKS_PER_YEAR;
+			const checkState = (skipBenefits ? options.skippedState : null) ??
+				options.stateWithholding ?? state / PAYCHECKS_PER_YEAR;
+			const preview = check.cashBeforeTaxes - checkFederal - checkState - city / PAYCHECKS_PER_YEAR -
+				checkTaxes.socialSecurity - checkTaxes.medicare;
+			return { ...taxes, federal, state, city, wages, annual, preview, checkTaxes };
 		});
 
-		stateStandardTaxDeductions = yearlySalaries.map(
-			() => standardDeductions?.[currentYear]?.[filingStatus]?.[effectiveStateTaxLocation]?.state ?? 0
-		);
-		federalStandardTaxDeductions = yearlySalaries.map(
-			() => standardDeductions?.[currentYear]?.[filingStatus]?.federal ?? 0
-		);
-		cityStandardTaxDeductions = yearlySalaries.map(
-			() => standardDeductions?.[currentYear]?.[filingStatus]?.[effectiveCityTaxLocation]?.city ?? 0
-		);
-
-		stateTaxAmounts = taxableIncomes.map((income, index) =>
-			calculateTax(income, taxRate, stateStandardTaxDeductions[index])
-		);
-		federalTaxAmounts = taxableIncomes.map((income, index) =>
-			calculateTax(
-				income,
-				taxRatesFilingJointly[currentYear].Federal,
-				federalStandardTaxDeductions[index]
-			)
-		);
-		cityTaxAmounts = taxableIncomes.map((income, index) =>
-			calculateTax(
-				income,
-				taxRatesFilingJointly_City[currentYear][effectiveCityTaxLocation],
-				cityStandardTaxDeductions[index]
-			)
-		);
-		socialSecurityTaxAmounts = taxableIncomes.map((income) =>
-			calculateTax(income, socialSecurityTaxRates[currentYear])
-		);
-		medicareTaxAmounts = taxableIncomes.map((income) => calculateTax(income, medicareTaxRates));
-
-		annualTakeHomes = taxableIncomes.map(
-			(income, index) =>
-				income -
-				stateTaxAmounts[index] -
-				federalTaxAmounts[index] -
-				cityTaxAmounts[index] -
-				socialSecurityTaxAmounts[index] -
-				medicareTaxAmounts[index]
-		);
-
-		monthlyTakeHomes = annualTakeHomes.map((takeHome) => takeHome / 12);
-		biweeklyTakeHomes = annualTakeHomes.map((takeHome) => takeHome / 26);
-
-		totalAnnualTakeHome = (annualTakeHomes[0] || 0) + (annualTakeHomes[1] || 0);
-		totalMonthlyTakeHome = (monthlyTakeHomes[0] || 0) + (monthlyTakeHomes[1] || 0);
-		totalBiweeklyTakeHome = (biweeklyTakeHomes[0] || 0) + (biweeklyTakeHomes[1] || 0);
+		taxableIncomes = results.map(({ wages }) => wages.taxable);
+		federalTaxAmounts = results.map(({ federal }) => federal);
+		stateTaxAmounts = results.map(({ state }) => state);
+		cityTaxAmounts = results.map(({ city }) => city);
+		socialSecurityTaxAmounts = results.map(({ socialSecurity }) => socialSecurity);
+		medicareTaxAmounts = results.map(({ medicare }) => medicare);
+		netBonuses = results.map(({ wages }) => wages.bonusNet);
+		annualTakeHomes = results.map(({ annual }) => annual);
+		totalAnnualTakeHome = annualTakeHomes.reduce((total, amount) => total + amount, 0);
+		totalMonthlyTakeHome = totalAnnualTakeHome / 12;
+		totalBiweeklyTakeHome = totalAnnualTakeHome / PAYCHECKS_PER_YEAR;
+		paycheckPreview = results[previewPerson]?.preview ?? 0;
+		previewTaxes = results[previewPerson]?.checkTaxes ?? { socialSecurity: 0, medicare: 0 };
 	}
 </script>
 
@@ -188,18 +168,44 @@
 
 <div class="takehome-row">
 	<div class="takehome-card primary">
-		<span class="takehome-label">Monthly Take-Home</span>
-		<span class="takehome-amount">{formatAsCurrency(monthlyTakeHomes[0] + monthlyTakeHomes[1])}</span>
+		<span class="takehome-label">Average Monthly Take-Home</span>
+		<span class="takehome-amount">{formatAsCurrency(totalMonthlyTakeHome)}</span>
 	</div>
 	<div class="takehome-card">
-		<span class="takehome-label">Biweekly Take-Home</span>
-		<span class="takehome-amount">{formatAsCurrency(biweeklyTakeHomes[0] + biweeklyTakeHomes[1])}</span>
+		<span class="takehome-label">Average Biweekly Take-Home</span>
+		<span class="takehome-amount">{formatAsCurrency(totalBiweeklyTakeHome)}</span>
 	</div>
 	<div class="takehome-card">
-		<span class="takehome-label">Annual Take-Home</span>
-		<span class="takehome-amount">{formatAsCurrency(annualTakeHomes[0] + annualTakeHomes[1])}</span>
+		<span class="takehome-label">Annual Regular Take-Home</span>
+		<span class="takehome-amount">{formatAsCurrency(totalAnnualTakeHome)}</span>
 	</div>
 </div>
+
+{#if showPaycheckPreview}
+	{#each netBonuses as bonus, index}
+		{#if bonus != null && yearlyBonuses[index] > 0}
+			<p>Person {index + 1} estimated net bonus {formatAsCurrency(bonus)}</p>
+		{/if}
+	{/each}
+	{#if yearlyBonuses.some((bonus) => bonus > 0)}
+		<p class="taxable-label">Annual regular pay excludes bonus cash and assumes the bonus uses part of the payroll tax thresholds first.</p>
+	{/if}
+	<details>
+		<summary>Preview a biweekly paycheck</summary>
+		<label>Person
+			<select bind:value={previewPerson}>
+				{#each yearlySalaries as _, index}
+					<option value={index}>Person {index + 1}</option>
+				{/each}
+			</select>
+		</label>
+		<label>Year-to-date Medicare wages before this check
+			<input type="number" min="0" step="0.01" bind:value={priorFicaWages} />
+		</label>
+		<label><input type="checkbox" bind:checked={skipBenefits} /> Skip pre-tax benefits and imputed income</label>
+		<p>Estimated net {formatAsCurrency(paycheckPreview)} · Social Security {formatAsCurrency(previewTaxes.socialSecurity)} · Medicare {formatAsCurrency(previewTaxes.medicare)}</p>
+	</details>
+{/if}
 
 <!-- Per-person taxable income -->
 {#if yearlySalaries.filter((s) => s > 0).length > 0}

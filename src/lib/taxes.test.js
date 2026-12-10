@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { payrollDefaults, payrollTaxes, payrollWages } from './payroll.js';
 import {
 	calculateTax,
 	socialSecurityTaxRates,
@@ -21,6 +22,28 @@ describe('progressive tax calculation', () => {
 		expect(calculateTax(25000, brackets)).toBe(4500);
 		expect(calculateTax(25000, brackets, 5000)).toBe(3000);
 		expect(calculateTax(5000, brackets, 10000)).toBe(0);
+	});
+});
+
+describe('paycheck estimates', () => {
+	it('keeps both 401(k) contributions in FICA wages and reduces income-tax wages for traditional only', () => {
+		const wages = payrollWages(5000, 4, 300, 1000, {
+			...payrollDefaults,
+			rothPercent: 2,
+			imputedIncome: 20,
+			otherAfterTax: 50,
+			bonusNetPercent: 60
+		}, 1);
+		expect(wages).toEqual({ fica: 4720, taxable: 4520, cashBeforeTaxes: 4350, bonusNet: 600 });
+	});
+
+	it('withholds only the remaining Social Security on a cap-crossing 2026 check', () => {
+		expect(payrollTaxes(5000, 183000, '2026').socialSecurity).toBeCloseTo(93);
+		expect(payrollTaxes(5000, 188000, '2026').socialSecurity).toBe(0);
+	});
+
+	it('adds Medicare withholding only on wages above the employer threshold', () => {
+		expect(payrollTaxes(5000, 198000, '2026').medicare).toBeCloseTo(99.5);
 	});
 });
 

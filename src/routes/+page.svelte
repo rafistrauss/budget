@@ -6,6 +6,7 @@
 	import { darkMode } from '$lib/darkModeStore.js';
 	import Nav from '$lib/Nav.svelte';
 	import AuthBar from '$lib/AuthBar.svelte';
+	import { PAYCHECKS_PER_YEAR } from '$lib/payroll.js';
 	import { auth, db } from '$lib/firebase.js';
 	import { onAuthStateChanged } from 'firebase/auth';
 	import { doc, getDoc, setDoc } from 'firebase/firestore';
@@ -81,6 +82,8 @@
 	// Income scheduled change panel state
 	/** @type {string} */
 	let expandedIncomeSourceId = '';
+	let takeHomeImportStatus = '';
+	let importingTakeHome = false;
 	let incomeChangeEffectiveYear = selectedYear;
 	let incomeChangeEffectiveMonth = selectedMonth;
 	let incomeChangeAmount = 0;
@@ -742,6 +745,7 @@
 
 	/** @param {string} id */
 	function toggleIncomeChangePanel(id) {
+		takeHomeImportStatus = '';
 		if (expandedIncomeSourceId === id) {
 			expandedIncomeSourceId = '';
 		} else {
@@ -993,6 +997,47 @@
 			}
 			return { ...src, amount: safeAmount };
 		});
+	}
+
+	/**
+	 * @param {string} sourceId
+	 * @param {number} person
+	 */
+	async function pullTakeHome(sourceId, person) {
+		const user = currentUser;
+		const year = selectedYear;
+		const month = selectedMonth;
+		importingTakeHome = true;
+		takeHomeImportStatus = '';
+		try {
+			const saved = user
+				? (await getDoc(doc(db, 'users', user.uid))).data()
+				: JSON.parse(safelyGetLocalStorage('calculatorData') ?? 'null');
+			if (user?.uid !== currentUser?.uid) return;
+			const annual = saved?.regular_annual_by_person?.[person];
+			if (Number(saved?.current_year) !== year || !Number.isFinite(annual) || annual <= 0) {
+				takeHomeImportStatus = 'Save a take-home estimate for this person and year first.';
+				return;
+			}
+
+			incomeSources = incomeSources.map((source) => {
+				if (source.id !== sourceId) return source;
+				const periods = source.frequency === 'monthly' ? 12 : PAYCHECKS_PER_YEAR;
+				const amount = Math.round(annual / periods * 100) / 100;
+				const changes = source.changes.filter(({ effectiveYear, effectiveMonth }) =>
+					effectiveYear !== year || effectiveMonth !== month
+				);
+				changes.push({ effectiveYear: year, effectiveMonth: month, amount });
+				changes.sort((a, b) => compareYearMonth(a.effectiveYear, a.effectiveMonth, b.effectiveYear, b.effectiveMonth));
+				return { ...source, changes };
+			});
+			takeHomeImportStatus = `Imported average regular pay starting ${monthNames[month]} ${year}.`;
+		} catch (error) {
+			console.error('Could not load take-home estimate', error);
+			takeHomeImportStatus = 'Could not load the saved take-home estimate.';
+		} finally {
+			importingTakeHome = false;
+		}
 	}
 
 	/**
@@ -1331,6 +1376,12 @@
 							{#if isIncomeExpanded}
 								<div class="income-changes-panel">
 									<div class="changes-header">Scheduled changes for {src.name}</div>
+									<div>
+										<span>Pull saved regular pay from Take-Home Pay</span>
+										<button type="button" disabled={importingTakeHome} on:click={() => pullTakeHome(src.id, 0)}>Person 1</button>
+										<button type="button" disabled={importingTakeHome} on:click={() => pullTakeHome(src.id, 1)}>Person 2</button>
+									</div>
+									{#if takeHomeImportStatus}<div role="status">{takeHomeImportStatus}</div>{/if}
 									{#if (src.changes ?? []).length > 0}
 										<table class="changes-table">
 											<thead><tr><th>From</th><th>Amount per paycheck</th><th></th></tr></thead>

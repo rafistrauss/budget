@@ -72,7 +72,7 @@ export const socialSecurityTaxRates = {
 	},
 	2026: {
 		rates: [
-			{ limit: 176_100, rate: 0.062 },
+			{ limit: 184_500, rate: 0.062 },
 			{ limit: Infinity, rate: 0 }
 		]
 	},
